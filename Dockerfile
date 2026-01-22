@@ -56,10 +56,13 @@ ENV PYTHONUNBUFFERED=1
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
-# FLUX settings
+# FLUX settings - uses diffusers with CPU offload for memory efficiency
 ENV FLUX_API_HOST=0.0.0.0
 ENV FLUX_API_PORT=8001
-ENV FLUX_PRELOAD_MODELS=true
+ENV FLUX_PRELOAD_MODELS=false
+ENV FLUX_OFFLOAD=true
+ENV FLUX_MODEL=schnell
+ENV FLUX_DEVICE=auto
 
 # HuggingFace cache directory (mount volume to persist models)
 ENV HF_HOME=/app/cache/huggingface

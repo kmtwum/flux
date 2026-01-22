@@ -51,6 +51,8 @@ api = [
   "fastapi >= 0.110.0",
   "uvicorn[standard] >= 0.27.0",
   "python-multipart >= 0.0.6",
+  "diffusers >= 0.27.0",
+  "accelerate >= 0.27.0",
 ]
 all = [
   "flux[gradio]",

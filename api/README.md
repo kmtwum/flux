@@ -1,23 +1,22 @@
 # FLUX API
 
-REST API for FLUX image generation and editing using FastAPI.
+REST API for FLUX image generation using FastAPI and HuggingFace Diffusers.
 
 ## Features
 
-- **Text-to-Image Generation** - Generate high-quality images from text prompts using `FLUX.1 [dev]`
-- **Image Editing** - Edit existing images with text instructions using `FLUX.1 Kontext [dev]`
-- **Docker Support** - GPU-accelerated or CPU-only containerized deployment
-- **Model Offloading** - Reduce VRAM usage by offloading models to CPU
-- **Model Caching** - Efficient singleton model loading for fast subsequent requests
+- **Text-to-Image Generation** - Generate images using FLUX.1 [schnell] or [dev]
+- **Memory Efficient** - Uses diffusers CPU offload to run on 16GB+ VRAM
+- **Docker Support** - GPU-accelerated containerized deployment
+- **Model Selection** - Switch between fast (schnell) and quality (dev) models
 
 ## Quick Start
 
-### Option 1: Docker with GPU (Recommended)
+### Option 1: Docker (Recommended)
 
 1. **Configure environment**
    ```bash
    cp .env.example .env
-   # Edit .env and add your HuggingFace token
+   # Edit .env - add HF_TOKEN if using flux-dev
    ```
 
 2. **Build and run**
@@ -29,18 +28,7 @@ REST API for FLUX image generation and editing using FastAPI.
    - API: http://localhost:8001
    - Docs: http://localhost:8001/docs
 
-### Option 2: Docker CPU-only
-
-For systems without NVIDIA GPU:
-
-```bash
-docker build -f Dockerfile.cpu -t flux-api-cpu .
-docker run -p 8001:8001 --env-file .env -v flux-cache:/app/cache flux-api-cpu
-```
-
-⚠️ **Warning**: CPU inference is extremely slow (minutes to hours per image).
-
-### Option 3: Local Development
+### Option 2: Local Development
 
 1. **Install dependencies**
    ```bash
@@ -49,9 +37,9 @@ docker run -p 8001:8001 --env-file .env -v flux-cache:/app/cache flux-api-cpu
 
 2. **Set environment variables**
    ```bash
-   export HF_TOKEN=your_token_here
-   export FLUX_DEVICE=auto  # or "cpu", "cuda", "mps"
-   export FLUX_OFFLOAD=false  # set to true to reduce VRAM usage
+   export HF_TOKEN=your_token_here  # Required for flux-dev
+   export FLUX_MODEL=schnell  # or "dev"
+   export FLUX_OFFLOAD=true
    ```
 
 3. **Run the API**
@@ -59,14 +47,12 @@ docker run -p 8001:8001 --env-file .env -v flux-cache:/app/cache flux-api-cpu
    python -m uvicorn api.main:app --host 0.0.0.0 --port 8001
    ```
 
-## Memory Optimization
+## Models
 
-If you're experiencing CUDA out-of-memory errors:
-
-1. **Enable offload mode** - Set `FLUX_OFFLOAD=true` in your `.env` file
-2. **Reduce image size** - Use smaller width/height values (512x512 instead of 1024x1024)
-3. **Disable preloading** - Set `FLUX_PRELOAD_MODELS=false`
-4. **Use CPU mode** - Set `FLUX_DEVICE=cpu` (very slow)
+| Model | Steps | Speed | License | VRAM (w/ offload) |
+|-------|-------|-------|---------|-------------------|
+| `flux-schnell` | 4 | Fast (~10s) | Apache 2.0 | ~12GB |
+| `flux-dev` | 28 | Slower (~60s) | Non-Commercial | ~16GB |
 
 ## API Endpoints
 
@@ -91,36 +77,21 @@ POST /generate/text-to-image
   "prompt": "A majestic lion in a golden savanna at sunset",
   "width": 1024,
   "height": 768,
-  "num_steps": 50,
-  "guidance": 2.5,
-  "seed": 42
-}
-```
-
-### Image Editing
-```bash
-POST /generate/image-edit
-```
-
-**Request Body:**
-```json
-{
-  "prompt": "Replace the background with a beautiful beach scene",
-  "image": "<base64_encoded_image>",
-  "aspect_ratio": "16:9",
-  "num_steps": 30,
-  "guidance": 2.5,
-  "seed": 42
+  "num_steps": 4,
+  "guidance": 3.5,
+  "seed": 42,
+  "model": "flux-schnell"
 }
 ```
 
 ### Response Format
 ```json
 {
-  "image": "<base64_encoded_jpeg>",
+  "image": "<base64_encoded_png>",
   "seed": 42,
   "inference_time": 12.5,
-  "request_id": "uuid-string"
+  "request_id": "uuid-string",
+  "model": "flux-schnell"
 }
 ```
 
@@ -130,19 +101,24 @@ POST /generate/image-edit
 |----------|-------------|---------|
 | `FLUX_API_HOST` | API host address | `0.0.0.0` |
 | `FLUX_API_PORT` | API port | `8001` |
-| `FLUX_DEVICE` | Device selection: `auto`, `cuda`, `cpu`, `mps` | `auto` |
-| `FLUX_OFFLOAD` | Enable model offloading to reduce VRAM | `false` |
-| `FLUX_PRELOAD_MODELS` | Preload models on startup | `false` |
-| `HF_TOKEN` | HuggingFace access token | Required |
-| `BFL_API_KEY` | BFL API key for usage tracking | Optional |
+| `FLUX_MODEL` | Default model: `schnell` or `dev` | `schnell` |
+| `FLUX_DEVICE` | Device: `auto`, `cuda`, `cpu`, `mps` | `auto` |
+| `FLUX_OFFLOAD` | Enable CPU offload (recommended) | `true` |
+| `FLUX_PRELOAD_MODELS` | Preload on startup | `false` |
+| `HF_TOKEN` | HuggingFace token (required for dev) | - |
 
 ## Requirements
 
 - Python 3.10+
-- **GPU mode**: CUDA-capable GPU with 24GB+ VRAM (16GB+ with offload mode)
-- **CPU mode**: 32GB+ RAM (very slow inference)
-- HuggingFace account with access to gated models
+- **With offload**: 16GB+ VRAM (A10, RTX 3090/4090, etc.)
+- **Without offload**: 24GB+ VRAM (A100, H100, etc.)
+- HuggingFace account (for flux-dev)
+
+## Notes
+
+- **Image editing (Kontext)** is not yet available in diffusers. Use the BFL API for this feature.
+- **CPU mode** is extremely slow and not recommended for production.
 
 ## License
 
-See the main [README.md](README.md) for licensing information about FLUX models.
+See the main [README.md](../README.md) for licensing information about FLUX models.
