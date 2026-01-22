@@ -108,7 +108,7 @@ POST /generate/image-edit
 |----------|-------------|---------|
 | `FLUX_API_HOST` | API host address | `0.0.0.0` |
 | `FLUX_API_PORT` | API port | `8000` |
-| `FLUX_PRELOAD_MODELS` | Preload models on startup | `false` |
+| `FLUX_PRELOAD_MODELS` | Preload models on startup | `true` |
 | `HF_TOKEN` | HuggingFace access token | Required |
 | `BFL_API_KEY` | BFL API key for usage tracking | Optional |
 

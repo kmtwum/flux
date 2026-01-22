@@ -30,7 +30,7 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
 
 
 # Stage 2: Runtime with CUDA support
-FROM nvidia/cuda:12.1-cudnn8-runtime-ubuntu22.04 AS runtime
+FROM nvidia/cuda:12.1.0-cudnn8-runtime-ubuntu22.04 AS runtime
 
 WORKDIR /app
 
