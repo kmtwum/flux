@@ -9,7 +9,7 @@ services:
       dockerfile: Dockerfile
     container_name: flux-api
     ports:
-      - "${FLUX_API_PORT:-8000}:8000"
+      - "${FLUX_API_PORT:-8001}:8001"
     volumes:
       # Persist HuggingFace cache to avoid re-downloading models
       - flux-cache:/app/cache
@@ -17,19 +17,10 @@ services:
       - flux-checkpoints:/app/checkpoints
       # Output directory for generated images (optional)
       - ./output:/app/output
+    env_file:
+      - .env
     environment:
-      # API Configuration
-      - FLUX_API_HOST=0.0.0.0
-      - FLUX_API_PORT=8000
-      - FLUX_PRELOAD_MODELS=${FLUX_PRELOAD_MODELS:-false}
-
-      # HuggingFace authentication (required for gated models)
-      - HF_TOKEN=${HF_TOKEN:-}
-
-      # Optional: BFL API key for usage tracking
-      - BFL_API_KEY=${BFL_API_KEY:-}
-
-      # CUDA settings
+      # These override .env file if needed
       - NVIDIA_VISIBLE_DEVICES=all
     deploy:
       resources:
@@ -40,7 +31,7 @@ services:
               capabilities: [ gpu ]
     restart: unless-stopped
     healthcheck:
-      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" ]
       interval: 30s
       timeout: 10s
       retries: 3

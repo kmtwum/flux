@@ -34,6 +34,11 @@ from flux.util import configs, embed_watermark, load_ae, load_clip, load_flow_mo
 # Configuration & Models
 # =============================================================================
 
+# Environment configuration
+FLUX_DEVICE = os.getenv("FLUX_DEVICE", "auto")  # "auto", "cuda", "cpu", "mps"
+FLUX_OFFLOAD = os.getenv("FLUX_OFFLOAD", "false").lower() == "true"
+
+
 class ModelType(str, Enum):
     """Available FLUX models."""
     FLUX_DEV = "flux-dev"
@@ -48,6 +53,7 @@ class ModelCache:
     flow_model: dict = None  # model_name -> model
     ae: dict = None  # model_name -> autoencoder
     device: torch.device = None
+    offload: bool = False
     
     def __post_init__(self):
         self.flow_model = {}
@@ -59,12 +65,14 @@ _model_cache: Optional[ModelCache] = None
 
 
 def get_device() -> torch.device:
-    """Get the best available device."""
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
+    """Get the device based on configuration."""
+    if FLUX_DEVICE == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    return torch.device(FLUX_DEVICE)
 
 
 def load_models(model_name: str) -> ModelCache:
@@ -73,27 +81,32 @@ def load_models(model_name: str) -> ModelCache:
     
     if _model_cache is None:
         device = get_device()
-        print(f"Initializing model cache on device: {device}")
-        _model_cache = ModelCache(device=device)
+        offload = FLUX_OFFLOAD
+        print(f"Initializing model cache on device: {device}, offload: {offload}")
+        _model_cache = ModelCache(device=device, offload=offload)
+    
+    # For offload mode, load text encoders to GPU but flow model and AE to CPU
+    te_device = _model_cache.device
+    model_device = "cpu" if _model_cache.offload else _model_cache.device
     
     # Load shared models (T5 and CLIP) if not already loaded
     if _model_cache.t5 is None:
         print("Loading T5 encoder...")
-        _model_cache.t5 = load_t5(_model_cache.device, max_length=512)
+        _model_cache.t5 = load_t5(te_device, max_length=512)
     
     if _model_cache.clip is None:
         print("Loading CLIP encoder...")
-        _model_cache.clip = load_clip(_model_cache.device)
+        _model_cache.clip = load_clip(te_device)
     
     # Load flow model for specific model type if not cached
     if model_name not in _model_cache.flow_model:
-        print(f"Loading flow model: {model_name}")
-        _model_cache.flow_model[model_name] = load_flow_model(model_name, device=_model_cache.device)
+        print(f"Loading flow model: {model_name} (device: {model_device})")
+        _model_cache.flow_model[model_name] = load_flow_model(model_name, device=model_device)
     
     # Load autoencoder for specific model type if not cached
     if model_name not in _model_cache.ae:
-        print(f"Loading autoencoder for: {model_name}")
-        _model_cache.ae[model_name] = load_ae(model_name, device=_model_cache.device)
+        print(f"Loading autoencoder for: {model_name} (device: {model_device})")
+        _model_cache.ae[model_name] = load_ae(model_name, device=model_device)
     
     return _model_cache
 
@@ -239,6 +252,12 @@ def generate_text_to_image(request: TextToImageRequest) -> tuple[Image.Image, in
     # Get sampling schedule
     timesteps = get_schedule(request.num_steps, inp["img"].shape[1], shift=True)
     
+    # Offload: move flow model to GPU for inference
+    if cache.offload:
+        cache.flow_model[model_name] = cache.flow_model[model_name].to(cache.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    
     # Denoise
     x = denoise(
         cache.flow_model[model_name],
@@ -247,10 +266,23 @@ def generate_text_to_image(request: TextToImageRequest) -> tuple[Image.Image, in
         guidance=request.guidance,
     )
     
+    # Offload: move flow model back to CPU, load AE to GPU
+    if cache.offload:
+        cache.flow_model[model_name] = cache.flow_model[model_name].cpu()
+        cache.ae[model_name].decoder.to(cache.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    
     # Decode latents to pixel space
     x = unpack(x.float(), height, width)
     with torch.autocast(device_type=cache.device.type, dtype=torch.bfloat16):
         x = cache.ae[model_name].decode(x)
+    
+    # Offload: move AE back to CPU
+    if cache.offload:
+        cache.ae[model_name].decoder.cpu()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     
     if torch.cuda.is_available():
         torch.cuda.synchronize()
@@ -294,8 +326,20 @@ def generate_image_edit(request: ImageEditRequest, input_image: Image.Image) -> 
     img_cond_tensor = torch.from_numpy(img_cond_np).float() / 127.5 - 1.0
     img_cond_tensor = rearrange(img_cond_tensor, "h w c -> 1 c h w")
     
+    # Offload: move AE encoder to GPU for encoding
+    if cache.offload:
+        cache.ae[model_name].encoder.to(cache.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    
     with torch.no_grad():
         img_cond_encoded = cache.ae[model_name].encode(img_cond_tensor.to(cache.device))
+    
+    # Offload: move AE encoder back to CPU
+    if cache.offload:
+        cache.ae[model_name].encoder.cpu()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     
     img_cond_encoded = img_cond_encoded.to(torch.bfloat16)
     img_cond_encoded = rearrange(img_cond_encoded, "b c (h ph) (w pw) -> b (h w) (c ph pw)", ph=2, pw=2)
@@ -331,6 +375,12 @@ def generate_image_edit(request: ImageEditRequest, input_image: Image.Image) -> 
     # Get sampling schedule
     timesteps = get_schedule(request.num_steps, inp["img"].shape[1], shift=True)
     
+    # Offload: move flow model to GPU for inference
+    if cache.offload:
+        cache.flow_model[model_name] = cache.flow_model[model_name].to(cache.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    
     # Denoise
     x = denoise(
         cache.flow_model[model_name],
@@ -339,10 +389,23 @@ def generate_image_edit(request: ImageEditRequest, input_image: Image.Image) -> 
         guidance=request.guidance,
     )
     
+    # Offload: move flow model back to CPU, load AE decoder to GPU
+    if cache.offload:
+        cache.flow_model[model_name] = cache.flow_model[model_name].cpu()
+        cache.ae[model_name].decoder.to(cache.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    
     # Decode latents to pixel space
     x = unpack(x.float(), target_height, target_width)
     with torch.autocast(device_type=cache.device.type, dtype=torch.bfloat16):
         x = cache.ae[model_name].decode(x)
+    
+    # Offload: move AE decoder back to CPU
+    if cache.offload:
+        cache.ae[model_name].decoder.cpu()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     
     if torch.cuda.is_available():
         torch.cuda.synchronize()

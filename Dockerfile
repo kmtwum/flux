@@ -1,62 +1,54 @@
 # =============================================================================
 # FLUX API Dockerfile
-# Multi-stage build for optimized image size with CUDA support
+# Single-stage build with CUDA support
 # =============================================================================
 
-# Stage 1: Builder
-FROM python:3.11-slim AS builder
+FROM nvidia/cuda:12.1.0-cudnn8-devel-ubuntu22.04
+
+# Set timezone to prevent interactive prompts
+ENV TZ=UTC
+ENV DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /app
 
-# Install build dependencies
+# Install Python 3.11 and system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy project files
-COPY pyproject.toml setup.py ./
-COPY src/ ./src/
-COPY api/ ./api/
-
-# Install dependencies into a virtual environment
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Install the flux package with all dependencies
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -e ".[all]" && \
-    pip install --no-cache-dir fastapi uvicorn[standard]
-
-
-# Stage 2: Runtime with CUDA support
-FROM nvidia/cuda:12.1.0-cudnn8-runtime-ubuntu22.04 AS runtime
-
-WORKDIR /app
-
-# Install Python and runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    && add-apt-repository ppa:deadsnakes/ppa \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
     python3.11 \
     python3.11-venv \
+    python3.11-dev \
     python3-pip \
+    build-essential \
+    git \
+    wget \
+    vim \
     libgl1-mesa-glx \
     libglib2.0-0 \
     libsm6 \
     libxext6 \
     libxrender-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/python3.11 /usr/bin/python
+    && ln -sf /usr/bin/python3.11 /usr/bin/python \
+    && ln -sf /usr/bin/python3.11 /usr/bin/python3
 
-# Copy virtual environment from builder
-COPY --from=builder /opt/venv /opt/venv
+# Clone the repository
+RUN git clone -b api https://github.com/kmtwum/flux .
 
-# Copy application code
-COPY --from=builder /app/src /app/src
-COPY --from=builder /app/api /app/api
-COPY --from=builder /app/pyproject.toml /app/setup.py /app/
+# Create and activate virtual environment
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Upgrade pip and install dependencies
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir -e ".[all]"
+
+# Verify uvicorn is installed
+RUN which uvicorn && uvicorn --version
 
 # Set environment variables
-ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONPATH="/app/src:$PYTHONPATH"
 ENV PYTHONUNBUFFERED=1
 
@@ -66,8 +58,8 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 # FLUX settings
 ENV FLUX_API_HOST=0.0.0.0
-ENV FLUX_API_PORT=8000
-ENV FLUX_PRELOAD_MODELS=false
+ENV FLUX_API_PORT=8001
+ENV FLUX_PRELOAD_MODELS=true
 
 # HuggingFace cache directory (mount volume to persist models)
 ENV HF_HOME=/app/cache/huggingface
@@ -77,11 +69,11 @@ ENV TRANSFORMERS_CACHE=/app/cache/huggingface
 RUN mkdir -p /app/cache/huggingface /app/checkpoints /app/output
 
 # Expose API port
-EXPOSE 8000
+EXPOSE 8001
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=30s --start-period=60s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+HEALTHCHECK --interval=30s --timeout=30s --start-period=120s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" || exit 1
 
 # Run the API
-CMD ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8001"]
